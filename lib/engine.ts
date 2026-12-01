@@ -1,4 +1,6 @@
 import type { Seo } from './ia';
+import { reglasDefault, aplicarPreset, margenNeto, evaluarVenta, validarReglas, RUBROS } from './reglas';
+import type { Reglas, RubroId } from './reglas';
 export type Tipo = 'SALE' | 'PURCHASE' | 'EXPENSE' | 'COLLECTION' | 'PAYMENT';
 export type St = 'PAID' | 'PENDING';
 export type Prod = { id: number; name: string; stock: number; min: number; cost: number; price: number;
@@ -35,6 +37,12 @@ export const grossUp = (monto: number, pct: number | undefined | null) => {
   const m = Number.isFinite(monto) ? monto : 0, p = pctSeguro(pct);
   return p > 0 ? r2(m / (1 - p / 100)) : r2(m);
 };
+
+// Reglas de rentabilidad del negocio (si todavía no hay, usa las de por defecto: no restringen nada)
+export const reglasDe = (s: S): Reglas => s.cfg.reglas ?? reglasDefault();
+// comisión del medio de pago que absorbe el comercio (si no la traslada al cliente)
+const comMedioAbs = (s: S, medio: string, monto: number) =>
+  s.cfg.trasladaCom ? 0 : r2(monto * pctSeguro(s.medios.find(m => m.name === medio)?.com) / 100);
 
 const CERRADA = 'La caja está cerrada. Abrila en la pestaña Apertura.';
 export const turnoActual = (s: S) => s.turnos[s.turnos.length - 1];
@@ -172,6 +180,14 @@ export function venta(s: S, cart: Record<number, number>, medio: string, st: St,
     rec = r.rec; comAbs = r.abs; comTras = r.rec; pasName = pa.name; medio = pa.name; st = 'PAID'; due = undefined;
     pasTxt = ` · Pasarela ${pa.name}${cuotas > 1 ? ` ${cuotas} cuotas` : ''}`;
   } else rec = recargoMedio(s, medio, total);
+
+  // reglas de rentabilidad: margen neto mínimo y tope de descuento
+  const ingreso = r2(total - iva);
+  const comMed = parts ? split!.reduce((a, p) => a + comMedioAbs(s, p.medio, p.monto), 0)
+    : (plat > 0 || pas > 0 ? 0 : comMedioAbs(s, medio, total));
+  const mg = margenNeto({ ingreso, costo, comision: comAbs + comMed });
+  const ev = evaluarVenta(reglasDe(s), { bruto, descuento: disc, ...mg });
+  if (ev.err) return ev.err;
 
   ids.forEach(id => mueve(s, prod(s, id)!, -cart[id]));
   push(s, { type: 'SALE', desc: items.map(i => `${i.qty}× ${i.name}`).join(', ') + (dd.man ? ` (desc. ${pct}%)` : '') + (dd.hh ? ` · Happy Hour −${money(dd.hh)}` : '') + (dd.pts ? ` · Canje ${canje} pts −${money(dd.pts)}` : '') + sfx(ivaPct, iva, ivaInc, '')
@@ -525,7 +541,8 @@ export type Cfg = { packaging: number; envio: number; comision: number; iibb: nu
   trasladaCuotas: boolean;                 // recargo por cuotas: lo paga el cliente
   demoraFondos: boolean;                   // simular demora en la liberación de fondos de las plataformas
   bloqueaMin: boolean;                     // bloquear ventas de productos bajo el stock mínimo
-  fid: Fid; happy: HH[]; camp: Camp };     // marketing: puntos · Happy Hour · parámetros de campañas
+  fid: Fid; happy: HH[]; camp: Camp;       // marketing: puntos · Happy Hour · parámetros de campañas
+  reglas: Reglas };                        // rubro, margen neto mínimo, tope de descuento, identidad de marca
 export const REDONDEOS = ['Ninguno', 'Múltiplo', 'Psicológico (990/999)'];
 export const CUOTAS = [2, 3, 6, 12];
 export function cfgDefault(): Cfg {
@@ -536,10 +553,31 @@ export function cfgDefault(): Cfg {
     mgOk: 30, mgBajo: 15, trasladaCom: false, trasladaCuotas: false, bloqueaMin: false, demoraFondos: true,
     fid: { activo: true, pesos: 100, valor: 5 },
     happy: [{ id: 1, name: 'Happy Hour panadería', activo: false, dias: [1, 2, 3, 4, 5], desde: '18:00', hasta: '20:00', pct: 20, pids: [1] }],
-    camp: { diasCumple: 7, diasRecompra: 15, minCompras: 2, diasInactivo: 60, ofertaPct: 10 } };
+    camp: { diasCumple: 7, diasRecompra: 15, minCompras: 2, diasInactivo: 60, ofertaPct: 10 },
+    reglas: reglasDefault() };
 }
 export type Sel = { pack: boolean; envio: boolean; com: boolean; iibb: boolean; ret: boolean; pas: number; plat: number; desc: number };
 export const selDefault: Sel = { pack: false, envio: false, com: false, iibb: true, ret: true, pas: 0, plat: 0, desc: 0 };
+
+/* ───────── Rubro y reglas de rentabilidad ───────── */
+// Aplica el preset de un rubro: reglas + ciclo de recompra, inactividad y puntos. 'custom' no toca nada.
+export function aplicarRubro(s: S, id: RubroId): string | null {
+  if (!RUBROS[id]) return 'Rubro inexistente.';
+  s.cfg.reglas = aplicarPreset(reglasDe(s), id);
+  if (id !== 'custom') {
+    const p = RUBROS[id];
+    s.cfg.camp.diasRecompra = p.recompraDias;
+    s.cfg.camp.diasInactivo = p.inactivoDias;
+    s.cfg.fid = { ...s.cfg.fid, pesos: p.fid.pesos, valor: p.fid.valor };
+  }
+  return null;
+}
+// Cambia reglas sueltas (margen mínimo, tope, modo, tono, firma, links…) validando los rangos
+export function guardarReglas(s: S, r: Partial<Reglas>): string | null {
+  const e = validarReglas(r); if (e) return e;
+  s.cfg.reglas = { ...reglasDe(s), ...r };
+  return null;
+}
 
 export function redondear(p: number, c: Cfg) {
   const m = Math.max(c.redMult, 1);
@@ -696,7 +734,9 @@ export function sugerencias(s: S, cart: number[], cid: number, max = 3): Sug[] {
     if (cart.length && ids.some(id => cart.includes(id)))
       ids.filter(id => !cart.includes(id)).forEach(id => { glob[id] = (glob[id] ?? 0) + 1; if (propia) cli[id] = (cli[id] ?? 0) + 1; });
   }
-  return s.prods.filter(p => !cart.includes(p.id) && stk(s, p) > 0 && !(s.cfg.bloqueaMin && stk(s, p) < p.min)).map(p => {
+  // solo productos con stock y con margen igual o superior al mínimo del negocio
+  return s.prods.filter(p => !cart.includes(p.id) && stk(s, p) > 0 && !(s.cfg.bloqueaMin && stk(s, p) < p.min)
+    && p.price > 0 && (p.price - p.cost) / p.price * 100 >= reglasDe(s).margenMin).map(p => {
     const c = cli[p.id] ?? 0, g = glob[p.id] ?? 0, f = fav[p.id] ?? 0;
     const score = c * 3 + g + (cart.length ? (f >= 2 ? 1 : 0) : f * 3);
     const tipo: Sug['tipo'] = c > 0 ? 'cli' : (f >= 2 || (!cart.length && f > 0)) ? 'fav' : 'glob';
