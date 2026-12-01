@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { CUOTAS, cfgDefault } from './engine';
 import type { Cfg, Contacto, Envio, Fab, Insumo, Medio, Mov, Prod, Receta, S, Tipo, Turno, Tx } from './engine';
+import { reglasDefault } from './reglas';
 
 /* ═════════════════════════════════════════════════════════════════════════
    Puente entre engine.ts (estado en memoria) y Supabase.
@@ -74,6 +75,8 @@ export async function cargar(sb: SupabaseClient, nid: string): Promise<Cargado> 
       pct: N(h.pct), pids: hhp.filter(x => x.happy_id === h.id).map(x => x.producto_id) })),
     camp: { diasCumple: N(cfg.camp_dias_cumple), diasRecompra: N(cfg.camp_dias_recompra), minCompras: N(cfg.camp_min_compras),
       diasInactivo: N(cfg.camp_dias_inactivo), ofertaPct: N(cfg.camp_oferta_pct) },
+    // reglas de rentabilidad: si la columna no existe o está vacía, quedan las de por defecto (no restringen nada)
+    reglas: { ...reglasDefault(), ...(cfg.reglas ?? {}) },
   };
 
   const comboBy = agrupar(comb, 'combo_id');
@@ -147,7 +150,8 @@ export function diff(a: S, b: S, ids: Ids): Record<string, any> {
         traslada_com: k.trasladaCom, traslada_cuotas: k.trasladaCuotas, demora_fondos: k.demoraFondos, bloquea_min: k.bloqueaMin,
         fid_activo: k.fid.activo, fid_pesos: k.fid.pesos, fid_valor: k.fid.valor,
         camp_dias_cumple: k.camp.diasCumple, camp_dias_recompra: k.camp.diasRecompra, camp_min_compras: k.camp.minCompras,
-        camp_dias_inactivo: k.camp.diasInactivo, camp_oferta_pct: k.camp.ofertaPct },
+        camp_dias_inactivo: k.camp.diasInactivo, camp_oferta_pct: k.camp.ofertaPct,
+        reglas: k.reglas },
       medios: b.medios.map(m => ({ nombre: m.name, tipo: m.tipo, comision: m.com ?? 0 })),
       pasarelas: k.pasarelas.map((p, i) => ({ nombre: p.name, pct: p.pct, cuotas: Object.fromEntries(CUOTAS.map(n => [n, k.cuotas[n]?.[i] ?? 0])) })),
       plataformas: k.plataformas.map(p => ({ nombre: p.name, pct: p.pct, dias_liberacion: p.dias ?? 0 })),
