@@ -16,6 +16,7 @@ export type Reglas = {
   emojis: boolean;
   firma: string;
   links: { nombre: string; url: string }[];
+  plantillas: Record<string, string>; // textos de plantillas editados por el dueño (id → texto); sin entrada = original
 };
 
 type Preset = {
@@ -42,7 +43,7 @@ export const RUBROS: Record<RubroId, Preset> = {
 // Por defecto NO restringe nada (margen mínimo 0, tope 100, solo avisa): un negocio existente sigue vendiendo igual.
 export const reglasDefault = (): Reglas => ({
   rubro: 'custom', margenMin: 0, topeDesc: 100, modoMargen: 'avisar',
-  recompraDias: 15, inactivoDias: 60, tono: 'cercano', emojis: true, firma: '', links: [],
+  recompraDias: 15, inactivoDias: 60, tono: 'cercano', emojis: true, firma: '', links: [], plantillas: {},
 });
 
 // Aplica el preset de un rubro conservando firma y links. 'custom' no toca los valores.
