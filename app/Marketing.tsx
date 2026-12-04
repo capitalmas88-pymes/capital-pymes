@@ -1,14 +1,16 @@
 'use client';
-// Guardar como app/Marketing.tsx (al lado de page.tsx, Extras.tsx y Extras2.tsx)
+// Guardar como app/Marketing.tsx (al lado de page.tsx, Extras.tsx y Extras2.tsx). Sin IA: usa lib/plantillas.ts y lib/reglas.ts
 import { useState } from 'react';
-import { Aviso, Cfg, Contacto, PLANTILLA_REACT, Prod, S, avisos, descuentos, diasSinComprar, inactivos, marcarEnviado, mensaje, money, proxCumple, puntosDe, puntosGanados, sugerencias } from '../lib/engine';
-import { RedactorReactivacion } from './IA';
+import { Aviso, Cfg, Contacto, Prod, S, avisos, diasSinComprar, inactivos, marcarEnviado, money, proxCumple, puntosDe, puntosGanados, reglasDe, sugerencias } from '../lib/engine';
+import { RUBROS, Reglas, RubroId, Tono, aplicarPreset, reglasDefault } from '../lib/reglas';
+import { PLANTILLAS, SITUACIONES, Situacion, contexto, elegir, editarPlantilla, generarTodas, mensajeAviso, renderizar, restaurarPlantilla, variantes } from '../lib/plantillas';
 
 type Act = (fn: (n: S) => string | null, ok: string) => boolean;
 const COL = { ok: '#3fb950', mid: '#d29922', bad: '#f85149', azul: '#58a6ff' };
 const chk = { flexDirection: 'row', alignItems: 'center', gap: 6, color: '#e6edf3' } as const;
 const DIAS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 const fh = (iso: string) => new Date(iso).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: '2-digit' });
+const VARS = '{nombre} {negocio} {ultimo_producto} {dias_sin_comprar} {puntos_saldo} {puntos_valor} {oferta}';
 
 /* ── utilidades de envío (sin backend: abre WhatsApp / correo del dispositivo) ── */
 const telWa = (x: string) => { let d = x.replace(/\D/g, '').replace(/^0+/, ''); if (!d) return ''; if (!d.startsWith('54')) d = '549' + d.replace(/^15/, ''); return d; }; // supone celulares de Argentina
@@ -42,7 +44,7 @@ export function CanjePuntos({ s, cid, canje, setCanje, maxPts, total }: { s: S; 
     <p className="mut">Con esta compra va a sumar +{puntosGanados(s, total)} puntos.</p></div>);
 }
 
-/* ═════════ 2 · Sugerencias de venta cruzada ═════════ */
+/* ═════════ 2 · Sugerencias de venta cruzada (solo productos que respetan el margen mínimo) ═════════ */
 export function Sugerencias({ s, cart, cid, onAdd }: { s: S; cart: Record<number, number>; cid: number; onAdd: (pid: number) => void }) {
   const l = sugerencias(s, Object.keys(cart).map(Number), cid);
   const cli = s.contactos.find(c => c.id === cid);
@@ -54,11 +56,25 @@ export function Sugerencias({ s, cart, cid, onAdd }: { s: S; cart: Record<number
       <button className="p" onClick={() => onAdd(x.p.id)}>➕ Agregar</button></div>))}</div>);
 }
 
-/* ═════════ 3 y 4 · CRM: campañas automáticas y reactivación ═════════ */
+/* ═════════ Edición de una plantilla (guardar / restaurar el original) ═════════ */
+function Edicion({ act, id, crudo, editada }: { act: Act; id: string; crudo: string; editada: boolean }) {
+  const [abierto, setAbierto] = useState(false); const [t, setT] = useState(crudo);
+  if (!abierto) return (<div className="pills">
+    <button onClick={() => { setT(crudo); setAbierto(true); }}>✏️ Editar</button>
+    {editada && <button onClick={() => act(n => restaurarPlantilla(n, id), 'Plantilla restaurada al original.')}>↩ Restaurar original</button>}</div>);
+  return (<div style={{ width: '100%' }}>
+    <textarea rows={3} style={{ width: '100%' }} value={t} onChange={e => setT(e.target.value)} />
+    <p className="mut">Variables: {VARS} · Bloque condicional (solo aparece si hay dato): {'[?puntos_saldo: Tenés {puntos_saldo} puntos.]'}</p>
+    <div className="pills">
+      <button className="p" onClick={() => { if (act(n => editarPlantilla(n, id, t.trim()), 'Plantilla guardada.')) setAbierto(false); }}>💾 Guardar</button>
+      <button onClick={() => setAbierto(false)}>Cancelar</button></div></div>);
+}
+
+/* ═════════ 3 · CRM: campañas automáticas, reactivación y biblioteca de mensajes ═════════ */
 function Automaticas({ s, act }: { s: S; act: Act }) {
   const lista = avisos(s);
   const enviar = (a: Aviso, via: 'wa' | 'mail' | 'ya') => {
-    const c = s.contactos.find(x => x.id === a.cid)!, t = mensaje(s, a);
+    const c = s.contactos.find(x => x.id === a.cid)!, t = mensajeAviso(s, a).texto;
     const url = via === 'wa' ? urlWa(c, t) : via === 'mail' ? urlMail(c, a.tipo === 'CUMPLE' ? '¡Feliz cumpleaños!' : 'Te estamos esperando', t) : '';
     if (via !== 'ya' && !url) { act(() => `${c.name} no tiene ${via === 'wa' ? 'teléfono' : 'email'} cargado.`, ''); return; }
     if (url) window.open(url, '_blank');
@@ -66,22 +82,36 @@ function Automaticas({ s, act }: { s: S; act: Act }) {
   };
   const grupos: [Aviso['tipo'], string][] = [['CUMPLE', '🎂 Cumpleaños'], ['RECOMPRA', '🔁 Aviso de recompra']];
   return (<div>
-    <p className="mut">El sistema detecta solo a quién avisar. Cumpleaños: dentro de los próximos {s.cfg.camp.diasCumple} días (si cargaste la fecha en la ficha). Recompra: productos que el cliente compró {s.cfg.camp.minCompras}+ veces y no lleva hace {s.cfg.camp.diasRecompra}+ días. Los umbrales se cambian en Configuración.</p>
+    <p className="mut">El sistema detecta solo a quién avisar. Cumpleaños: dentro de los próximos {s.cfg.camp.diasCumple} días (si cargaste la fecha en la ficha). Recompra: productos que el cliente compró {s.cfg.camp.minCompras}+ veces y no lleva hace {s.cfg.camp.diasRecompra}+ días. Los umbrales se cambian en Configuración. Cada día el mensaje rota entre las variantes de tu tono.</p>
     {grupos.map(([tipo, titulo]) => { const l = lista.filter(a => a.tipo === tipo); return (<div key={tipo}>
       <h3>{titulo} ({l.length})</h3>
       {!l.length && <p className="mut">Nada pendiente. 🎉</p>}
       {l.map(a => { const c = s.contactos.find(x => x.id === a.cid)!; return (<div className="row" key={a.cid + a.ref}>
-        <span><b>{c.name}</b>{a.tipo === 'CUMPLE' && <span className="mut"> · {a.dias === 0 ? 'cumple hoy' : `cumple en ${a.dias} día(s)`}</span>}<br /><span className="mut">{mensaje(s, a)}</span></span>
+        <span><b>{c.name}</b>{a.tipo === 'CUMPLE' && <span className="mut"> · {a.dias === 0 ? 'cumple hoy' : `cumple en ${a.dias} día(s)`}</span>}<br /><span className="mut" style={{ whiteSpace: 'pre-wrap' }}>{mensajeAviso(s, a).texto}</span></span>
         <span className="pills"><button className="p" onClick={() => enviar(a, 'wa')}>💬 WhatsApp</button><button onClick={() => enviar(a, 'mail')}>✉️ Email</button><button onClick={() => enviar(a, 'ya')}>✓ Ya enviado</button></span></div>); })}</div>); })}
     {!!s.envios.length && <><h3>Últimos envíos</h3>{[...s.envios].reverse().slice(0, 5).map(e => (<div className="row" key={e.id}>
       <span>{s.contactos.find(c => c.id === e.cid)?.name}</span><span className="mut">{e.tipo === 'CUMPLE' ? 'Cumpleaños' : e.tipo === 'RECOMPRA' ? 'Recompra' : 'Reactivación'} · {fh(e.at)}</span></div>))}</>}</div>);
 }
 
+// Elegir el mensaje de la campaña entre las variantes de «Relanzamiento» y «Cliente en riesgo»
+function BibliotecaReact({ s, act, onPick }: { s: S; act: Act; onPick: (plantilla: string) => void }) {
+  const r = reglasDe(s); const [sit, setSit] = useState<Situacion>('inactivo');
+  return (<div className="box" style={{ margin: '8px 0', borderColor: COL.azul }}>
+    <div className="pills"><b>💬 Elegí un mensaje</b>
+      {(['inactivo', 'riesgo'] as Situacion[]).map(k => <button key={k} className={sit === k ? 'on' : ''} onClick={() => setSit(k)}>{SITUACIONES[k].nombre}</button>)}</div>
+    {variantes(sit, r.tono, r.plantillas).map(v => (<div key={v.id}>
+      <div className="row"><span className="mut" style={{ flex: 1 }}>{v.texto}<br /><small>{v.tono}{v.editada ? ' · editada' : ''}</small></span>
+        <button onClick={() => onPick(v.texto)}>Usar esta</button></div>
+      <Edicion act={act} id={v.id} crudo={v.texto} editada={v.editada} /></div>))}
+    <p className="mut">Las variables ({'{nombre} {dias_sin_comprar} {oferta} {negocio}'}) se completan solas para cada cliente. Al elegir una, queda como mensaje de la campaña. «Relanzamiento» incluye la oferta; «Cliente en riesgo» es un saludo sin descuento.</p></div>);
+}
+
 function Reactivacion({ s, act }: { s: S; act: Act }) {
+  const r = reglasDe(s);
   const [dias, setDias] = useState(s.cfg.camp.diasInactivo); const [oferta, setOferta] = useState(s.cfg.camp.ofertaPct);
-  const [plantilla, setPl] = useState(PLANTILLA_REACT); const [sel, setSel] = useState<number[]>([]);
+  const [plantilla, setPl] = useState(() => elegir('inactivo', r.tono, 0, r.plantillas).texto); const [sel, setSel] = useState<number[]>([]);
   const l = inactivos(s, dias), todos = l.length > 0 && l.every(x => sel.includes(x.c.id)), elegidos = l.filter(x => sel.includes(x.c.id));
-  const msg = (x: { c: Contacto; d: number }) => mensaje(s, { cid: x.c.id, tipo: 'REACT', ref: '', dias: x.d }, oferta, plantilla);
+  const msg = (x: { c: Contacto; d: number }) => renderizar(plantilla, contexto(s, x.c.id, { oferta, dias_sin_comprar: x.d, dias: x.d }), { emojis: r.emojis, firma: r.firma }).texto;
   const ref = (x: { c: Contacto }) => (s.contactos.length ? (s.txs.filter(t => t.cid === x.c.id && !t.void && t.type === 'SALE').map(t => t.at).sort().pop() ?? '') : '');
   const contactado = (x: { c: Contacto }) => s.envios.find(e => e.cid === x.c.id && e.tipo === 'REACT' && e.ref === ref(x));
   const marcar = (xs: typeof l, ok: string) => act(n => marcarEnviado(n, xs.map(x => ({ cid: x.c.id, tipo: 'REACT' as const, ref: ref(x) }))), ok);
@@ -100,9 +130,9 @@ function Reactivacion({ s, act }: { s: S; act: Act }) {
       <div className="kpi"><small>Seleccionados</small><strong>{elegidos.length}</strong></div></div>
     <div className="form">
       <label>Oferta de relanzamiento %<input type="number" min={0} max={90} value={oferta} onChange={e => setOferta(+e.target.value)} /></label>
-      <label>Mensaje ({'{nombre} {dias} {oferta} {negocio}'})<input value={plantilla} onChange={e => setPl(e.target.value)} /></label></div>
-    <p className="mut">La oferta se concreta en la Registradora con el campo «Descuento %» al momento de la compra.</p>
-    <RedactorReactivacion s={s} oferta={oferta} onPick={setPl} />
+      <label>Mensaje ({VARS})<input value={plantilla} onChange={e => setPl(e.target.value)} /></label></div>
+    <p className="mut">La oferta se concreta en la Registradora con el campo «Descuento %» al momento de la compra. Si el descuento supera el tope o deja el margen bajo el mínimo, la venta lo marca según tus reglas de rentabilidad.</p>
+    <BibliotecaReact s={s} act={act} onPick={setPl} />
     {!l.length ? <p className="mut">No hay clientes con {dias}+ días sin comprar. 🎉</p> : (<>
       <div className="pills">
         <button onClick={() => setSel(todos ? [] : l.map(x => x.c.id))}>{todos ? 'Quitar selección' : '☑ Seleccionar todos'}</button>
@@ -118,21 +148,81 @@ function Reactivacion({ s, act }: { s: S; act: Act }) {
           <td>{ct ? `✓ contactado ${fh(ct.at)}` : '—'}</td><td><button onClick={() => wa1(x)}>💬 WhatsApp</button></td></tr>); })}</tbody></table></div></>)}</div>);
 }
 
+/* ═════════ Biblioteca: los 50 mensajes, por situación, con los datos reales de un cliente ═════════ */
+const ETIQ: Record<string, string> = { puntos_vencen: 'Puntos que vencen', dias_vencen: 'Vencen en (días)', producto_promo: 'Producto en promo', premio_referido: 'Premio por referido (opcional)' };
+
+function Mensajes({ s, act }: { s: S; act: Act }) {
+  const r = reglasDe(s), clientes = s.contactos.filter(c => c.tipo === 'CLI');
+  const [sit, setSit] = useState<Situacion>('posventa'); const [cid, setCid] = useState(clientes[0]?.id ?? 0);
+  const [extra, setExtra] = useState<Record<string, string>>({});
+  const meta = SITUACIONES[sit], cli = clientes.find(c => c.id === cid);
+  const campos = [...meta.necesita, ...(sit === 'referidos' ? ['premio_referido'] : [])];
+  const crudo = Object.fromEntries(variantes(sit, r.tono, r.plantillas).map(v => [v.id, v.texto]));
+  const listos = cid ? generarTodas(s, cid, sit, extra) : [];
+  const copiar = (t: string) => { navigator.clipboard?.writeText(t); act(() => null, 'Mensaje copiado.'); };
+  const wa = (t: string) => { if (!cli) return; const u = urlWa(cli, t); if (!u) { act(() => `${cli.name} no tiene teléfono cargado.`, ''); return; } window.open(u, '_blank'); };
+  return (<div>
+    <p className="mut">{PLANTILLAS.length} mensajes listos, agrupados por lo que quieras informar. Elegí la situación y el cliente: se completan con sus datos reales y podés copiarlos, abrirlos en WhatsApp o editarlos. Primero aparecen los de tu tono ({r.tono}).</p>
+    <div className="pills">{(Object.entries(SITUACIONES) as [Situacion, (typeof SITUACIONES)[Situacion]][]).map(([k, m]) =>
+      <button key={k} className={sit === k ? 'on' : ''} onClick={() => { setSit(k); setExtra({}); }}>{m.nombre}</button>)}</div>
+    <p className="mut">📌 {meta.nombre}: {meta.cuando}.</p>
+    {!clientes.length ? <p className="mut">Cargá clientes para armar mensajes con sus datos.</p> : (<>
+      <div className="form">
+        <label>Cliente<select value={cid} onChange={e => setCid(+e.target.value)}>{clientes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+        {campos.map(k => <label key={k}>{ETIQ[k] ?? k}<input value={extra[k] ?? ''} onChange={e => setExtra({ ...extra, [k]: e.target.value })} /></label>)}</div>
+      {listos.map(v => (<div className="box" key={v.id} style={{ margin: '8px 0' }}>
+        <div className="row"><small className="mut">{v.tono}{v.editada ? ' · editada' : ''}</small></div>
+        <p style={{ whiteSpace: 'pre-wrap', margin: '6px 0' }}>{v.texto}</p>
+        {!!v.faltan.length && <p className="neg">⚠️ Completá: {v.faltan.map(k => ETIQ[k] ?? k).join(', ')}</p>}
+        <div className="pills">
+          <button className="p" disabled={!!v.faltan.length} onClick={() => copiar(v.texto)}>📋 Copiar</button>
+          <button disabled={!!v.faltan.length} onClick={() => wa(v.texto)}>💬 WhatsApp</button></div>
+        <Edicion act={act} id={v.id} crudo={crudo[v.id]} editada={v.editada} /></div>))}</>)}</div>);
+}
+
 export function MarketingCRM({ s, act }: { s: S; act: Act }) {
-  const [v, setV] = useState<'auto' | 'ina'>('auto');
+  const [v, setV] = useState<'auto' | 'ina' | 'msg'>('auto');
   const n = avisos(s).length, ni = inactivos(s, s.cfg.camp.diasInactivo).length;
   return (<div className="box" style={{ marginTop: 10 }}><h3>📣 Marketing y fidelización</h3>
     <div className="pills">
       <button className={v === 'auto' ? 'on' : ''} onClick={() => setV('auto')}>🤖 Mensajes automáticos ({n})</button>
-      <button className={v === 'ina' ? 'on' : ''} onClick={() => setV('ina')}>😴 Clientes inactivos ({ni})</button></div>
-    {v === 'auto' ? <Automaticas s={s} act={act} /> : <Reactivacion s={s} act={act} />}</div>);
+      <button className={v === 'ina' ? 'on' : ''} onClick={() => setV('ina')}>😴 Clientes inactivos ({ni})</button>
+      <button className={v === 'msg' ? 'on' : ''} onClick={() => setV('msg')}>💬 Biblioteca de mensajes ({PLANTILLAS.length})</button></div>
+    {v === 'auto' ? <Automaticas s={s} act={act} /> : v === 'ina' ? <Reactivacion s={s} act={act} /> : <Mensajes s={s} act={act} />}</div>);
 }
 
-/* ═════════ Configuración: puntos, Happy Hour y parámetros de campañas ═════════ */
+/* ═════════ Configuración: rubro y reglas, puntos, Happy Hour y parámetros de campañas ═════════ */
 export function ConfigMkt({ c, ed, prods }: { c: Cfg; ed: (f: (d: Cfg) => void) => void; prods: Prod[] }) {
   const num = (l: string, v: number, f: (d: Cfg, x: number) => void) => <label>{l}<input type="number" min={0} value={v} onChange={e => ed(d => f(d, +e.target.value))} /></label>;
-  const f = c.fid;
+  const f = c.fid, rg = c.reglas ?? reglasDefault();
+  const setR = (fn: (r: Reglas) => void) => ed(d => { d.reglas = d.reglas ?? reglasDefault(); fn(d.reglas); });
+  const nr = (l: string, v: number, max: number, fn: (r: Reglas, x: number) => void) =>
+    <label>{l}<input type="number" min={0} max={max} value={v} onChange={e => setR(r => fn(r, Math.min(max, Math.max(0, +e.target.value || 0))))} /></label>;
+  const elegirRubro = (id: RubroId) => ed(d => {
+    d.reglas = aplicarPreset(d.reglas ?? reglasDefault(), id);
+    if (id !== 'custom') { const p = RUBROS[id]; d.camp.diasRecompra = p.recompraDias; d.camp.diasInactivo = p.inactivoDias; d.fid.pesos = p.fid.pesos; d.fid.valor = p.fid.valor; }
+  });
   return (<>
+    <h3>🏷️ Rubro y reglas de rentabilidad</h3>
+    <div className="pills">{(Object.entries(RUBROS) as [RubroId, (typeof RUBROS)[RubroId]][]).map(([id, p]) =>
+      <button key={id} className={rg.rubro === id ? 'on' : ''} onClick={() => elegirRubro(id)}>{p.nombre}</button>)}</div>
+    <p className="mut">{RUBROS[rg.rubro].detalle}. Al elegir un rubro se cargan valores sugeridos de margen mínimo, tope de descuento, ciclo de recompra, inactividad y puntos; después podés ajustarlos.</p>
+    <div className="form">
+      {nr('Margen neto mínimo por venta %', rg.margenMin, 95, (r, x) => { r.margenMin = x; })}
+      {nr('Tope de descuento total % (Happy Hour + manual + puntos)', rg.topeDesc, 100, (r, x) => { r.topeDesc = x; })}
+      <label>Si una venta no cumple<select value={rg.modoMargen} onChange={e => setR(r => { r.modoMargen = e.target.value as Reglas['modoMargen']; })}>
+        <option value="avisar">Solo avisar (la deja pasar)</option><option value="bloquear">Bloquearla</option></select></label></div>
+    <p className="mut">El margen neto descuenta costo de mercadería y comisiones que absorbe el negocio. Con margen mínimo 0 y tope 100 no se restringe nada.</p>
+
+    <h3>🗣️ Identidad de los mensajes</h3>
+    <div className="form">
+      <label>Tono<select value={rg.tono} onChange={e => setR(r => { r.tono = e.target.value as Tono; })}>
+        <option value="cercano">Cercano</option><option value="directo">Directo</option><option value="formal">Formal</option></select></label>
+      <label>Firma (se agrega al final de cada mensaje)<input value={rg.firma} placeholder="Ej: Equipo de Capital mas" onChange={e => setR(r => { r.firma = e.target.value; })} /></label>
+      <label>Link principal (nombre)<input value={rg.links[0]?.nombre ?? ''} placeholder="Ej: Catálogo" onChange={e => setR(r => { r.links = [{ nombre: e.target.value, url: r.links[0]?.url ?? '' }, ...r.links.slice(1)]; })} /></label>
+      <label>Link principal (URL)<input value={rg.links[0]?.url ?? ''} placeholder="https://" onChange={e => setR(r => { r.links = [{ nombre: r.links[0]?.nombre ?? '', url: e.target.value }, ...r.links.slice(1)]; })} /></label></div>
+    <label style={chk}><input type="checkbox" style={{ width: 'auto' }} checked={rg.emojis} onChange={e => setR(r => { r.emojis = e.target.checked; })} />Usar emojis en los mensajes</label>
+
     <h3>⭐ Fidelización por puntos</h3>
     <label style={chk}><input type="checkbox" style={{ width: 'auto' }} checked={f.activo} onChange={e => ed(d => { d.fid.activo = e.target.checked; })} />Activar sistema de puntos</label>
     <div className="form">{num('1 punto cada $', f.pesos, (d, x) => { d.fid.pesos = x; })}{num('Cada punto canjea $', f.valor, (d, x) => { d.fid.valor = x; })}</div>
