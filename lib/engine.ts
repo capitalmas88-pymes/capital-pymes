@@ -1,4 +1,4 @@
-import type { Seo } from './ia';
+import type { Seo } from './seo';
 import { reglasDefault, aplicarPreset, margenNeto, evaluarVenta, validarReglas, RUBROS } from './reglas';
 import type { Reglas, RubroId } from './reglas';
 export type Tipo = 'SALE' | 'PURCHASE' | 'EXPENSE' | 'COLLECTION' | 'PAYMENT';
