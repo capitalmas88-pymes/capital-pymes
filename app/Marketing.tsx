@@ -149,35 +149,52 @@ function Reactivacion({ s, act }: { s: S; act: Act }) {
 }
 
 /* ═════════ Biblioteca: los 50 mensajes, por situación, con los datos reales de un cliente ═════════ */
-const ETIQ: Record<string, string> = { puntos_vencen: 'Puntos que vencen', dias_vencen: 'Vencen en (días)', producto_promo: 'Producto en promo', premio_referido: 'Premio por referido (opcional)' };
+const ETIQ: Record<string, string> = { nombre: 'Nombre del cliente', ultimo_producto: 'Producto', dias_sin_comprar: 'Días sin comprar', puntos_saldo: 'Puntos del cliente',
+  puntos_vencen: 'Puntos que vencen', dias_vencen: 'Vencen en (días)', producto_promo: 'Producto en promo', premio_referido: 'Premio por referido (opcional)', oferta: 'Oferta %' };
+const ALIAS: Record<string, string> = { puntos_valor: 'puntos_saldo', dias: 'dias_sin_comprar' }; // variables que se derivan de otro campo
 
 function Mensajes({ s, act }: { s: S; act: Act }) {
   const r = reglasDe(s), clientes = s.contactos.filter(c => c.tipo === 'CLI');
-  const [sit, setSit] = useState<Situacion>('posventa'); const [cid, setCid] = useState(clientes[0]?.id ?? 0);
-  const [extra, setExtra] = useState<Record<string, string>>({});
+  const [sit, setSit] = useState<Situacion>('posventa'); const [cid, setCid] = useState(clientes[0]?.id ?? 0); // 0 = sin cliente
+  const [extra, setExtra] = useState<Record<string, string>>({}); const [tel, setTel] = useState('');
   const meta = SITUACIONES[sit], cli = clientes.find(c => c.id === cid);
-  const campos = [...meta.necesita, ...(sit === 'referidos' ? ['premio_referido'] : [])];
+
+  // datos escritos a mano: pisan a los del cliente (o reemplazan a los que faltan si no hay cliente)
+  const ex: Record<string, string | number> = {};
+  for (const [k, v] of Object.entries(extra)) if (v.trim() !== '') ex[k] = v.trim();
+  if (ex.dias_sin_comprar !== undefined) { const d = Math.max(0, Math.floor(+ex.dias_sin_comprar || 0)); ex.dias_sin_comprar = d; ex.dias = d; }
+  if (ex.puntos_saldo !== undefined) { const p = Math.max(0, Math.floor(+ex.puntos_saldo || 0)); ex.puntos_saldo = p; ex.puntos_valor = p > 0 ? money(p * s.cfg.fid.valor) : ''; }
+
+  const listos = generarTodas(s, cli ? cli.id : 0, sit, ex);
   const crudo = Object.fromEntries(variantes(sit, r.tono, r.plantillas).map(v => [v.id, v.texto]));
-  const listos = cid ? generarTodas(s, cid, sit, extra) : [];
+  const faltantes = [...new Set(listos.flatMap(v => v.faltan).map(k => ALIAS[k] ?? k))];
+  const campos = [...new Set([...(cli ? [] : ['nombre', 'ultimo_producto', 'dias_sin_comprar', 'puntos_saldo']), ...meta.necesita, ...(sit === 'referidos' ? ['premio_referido'] : []), ...faltantes])];
+
   const copiar = (t: string) => { navigator.clipboard?.writeText(t); act(() => null, 'Mensaje copiado.'); };
-  const wa = (t: string) => { if (!cli) return; const u = urlWa(cli, t); if (!u) { act(() => `${cli.name} no tiene teléfono cargado.`, ''); return; } window.open(u, '_blank'); };
+  const wa = (t: string) => {
+    const enc = encodeURIComponent(t);
+    if (cli) { const u = urlWa(cli, t); if (!u) { act(() => `${cli.name} no tiene teléfono cargado.`, ''); return; } window.open(u, '_blank'); return; }
+    const d = telWa(tel); window.open(d ? `https://wa.me/${d}?text=${enc}` : `https://wa.me/?text=${enc}`, '_blank'); // sin teléfono, WhatsApp te deja elegir el contacto
+  };
   return (<div>
-    <p className="mut">{PLANTILLAS.length} mensajes listos, agrupados por lo que quieras informar. Elegí la situación y el cliente: se completan con sus datos reales y podés copiarlos, abrirlos en WhatsApp o editarlos. Primero aparecen los de tu tono ({r.tono}).</p>
+    <p className="mut">{PLANTILLAS.length} mensajes listos, agrupados por lo que quieras informar. Elegí la situación y un cliente cargado, o usalos <b>sin cliente</b> escribiendo vos los datos. Podés copiarlos, abrirlos en WhatsApp o editarlos. Primero aparecen los de tu tono ({r.tono}).</p>
     <div className="pills">{(Object.entries(SITUACIONES) as [Situacion, (typeof SITUACIONES)[Situacion]][]).map(([k, m]) =>
       <button key={k} className={sit === k ? 'on' : ''} onClick={() => { setSit(k); setExtra({}); }}>{m.nombre}</button>)}</div>
     <p className="mut">📌 {meta.nombre}: {meta.cuando}.</p>
-    {!clientes.length ? <p className="mut">Cargá clientes para armar mensajes con sus datos.</p> : (<>
-      <div className="form">
-        <label>Cliente<select value={cid} onChange={e => setCid(+e.target.value)}>{clientes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
-        {campos.map(k => <label key={k}>{ETIQ[k] ?? k}<input value={extra[k] ?? ''} onChange={e => setExtra({ ...extra, [k]: e.target.value })} /></label>)}</div>
-      {listos.map(v => (<div className="box" key={v.id} style={{ margin: '8px 0' }}>
-        <div className="row"><small className="mut">{v.tono}{v.editada ? ' · editada' : ''}</small></div>
-        <p style={{ whiteSpace: 'pre-wrap', margin: '6px 0' }}>{v.texto}</p>
-        {!!v.faltan.length && <p className="neg">⚠️ Completá: {v.faltan.map(k => ETIQ[k] ?? k).join(', ')}</p>}
-        <div className="pills">
-          <button className="p" disabled={!!v.faltan.length} onClick={() => copiar(v.texto)}>📋 Copiar</button>
-          <button disabled={!!v.faltan.length} onClick={() => wa(v.texto)}>💬 WhatsApp</button></div>
-        <Edicion act={act} id={v.id} crudo={crudo[v.id]} editada={v.editada} /></div>))}</>)}</div>);
+    <div className="form">
+      <label>Cliente<select value={cid} onChange={e => { setCid(+e.target.value); setExtra({}); }}>
+        <option value={0}>✍️ Sin cliente (escribo los datos)</option>{clientes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+      {campos.map(k => <label key={k}>{ETIQ[k] ?? k}<input value={extra[k] ?? ''} onChange={e => setExtra({ ...extra, [k]: e.target.value })} /></label>)}
+      {!cli && <label>Teléfono (opcional, para abrir WhatsApp)<input value={tel} placeholder="Ej: 351 555-0101" onChange={e => setTel(e.target.value)} /></label>}</div>
+    {!cli && <p className="mut">Sin cliente cargado, completá solo lo que use el mensaje: lo que falte se marca en rojo y bloquea el envío para que no salga con huecos.</p>}
+    {listos.map(v => (<div className="box" key={v.id} style={{ margin: '8px 0' }}>
+      <div className="row"><small className="mut">{v.tono}{v.editada ? ' · editada' : ''}</small></div>
+      <p style={{ whiteSpace: 'pre-wrap', margin: '6px 0' }}>{v.texto}</p>
+      {!!v.faltan.length && <p className="neg">⚠️ Completá: {v.faltan.map(k => ETIQ[ALIAS[k] ?? k] ?? k).join(', ')}</p>}
+      <div className="pills">
+        <button className="p" disabled={!!v.faltan.length} onClick={() => copiar(v.texto)}>📋 Copiar</button>
+        <button disabled={!!v.faltan.length} onClick={() => wa(v.texto)}>💬 WhatsApp</button></div>
+      <Edicion act={act} id={v.id} crudo={crudo[v.id]} editada={v.editada} /></div>))}</div>);
 }
 
 export function MarketingCRM({ s, act }: { s: S; act: Act }) {
